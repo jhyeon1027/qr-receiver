@@ -2338,10 +2338,11 @@ function onFrame(bytes) {
     if (st && st.done) return true;            // finished: ignore the sender until reset
     const K = Math.ceil(dataLength / S);
     st = { session, dataLength, S, K, rows: new Array(K), repair: new Set(), seen: new Set(), rank: 0,
-           unique: 0, dup: 0, first: performance.now(), done: false, history: [] };
+           unique: 0, dup: 0, first: performance.now(), done: false, history: [], analyzed0: analyzed };
     log(`새 전송: ${(dataLength/1024).toFixed(0)} KB, 조각 ${K}개 × ${S} B`);
   }
   if (st.done) return true;
+  st.qr = (st.qr || 0) + 1;
   for (let i = 0; i < count; i++) {
     const at = 13 + i * (4 + S);
     if (at + 4 + S > bytes.length) break;
@@ -2399,8 +2400,10 @@ async function finish() {
     const metaLength = data[4] | (data[5] << 8);
     const meta = JSON.parse(new TextDecoder().decode(data.subarray(6, 6 + metaLength)));
     const t0 = performance.now();
-    const raw = BrotliDecode(new Int8Array(data.buffer, data.byteOffset + 6 + metaLength, data.length - 6 - metaLength));
-    const file = new Uint8Array(raw.buffer, raw.byteOffset, raw.length);
+    const body = data.subarray(6 + metaLength);
+    let file;
+    if (meta.comp === 'none') file = body;
+    else { const raw = BrotliDecode(new Int8Array(body.buffer, body.byteOffset, body.length)); file = new Uint8Array(raw.buffer, raw.byteOffset, raw.length); }
     const hash = await sha256hex(file);
     const ok = hash === meta.sha256 && file.length === meta.size;
     const secs = (st.end - st.first) / 1000;
@@ -2412,6 +2415,7 @@ async function finish() {
       `${escapeHtml(meta.name)} · ${(file.length/1024).toFixed(0)} KB (압축 ${(st.dataLength/1024).toFixed(0)} KB)<br>` +
       `걸린 시간 ${secs.toFixed(1)} s · 압축 데이터 ${(st.dataLength/1024/secs).toFixed(1)} KB/s · 원본 기준 ${(file.length/1024/secs).toFixed(1)} KB/s<br>` +
       `받은 조각 ${st.unique} / 필요 ${st.K} (여분 ${((st.unique/st.K-1)*100).toFixed(1)}%), 중복 ${st.dup}<br>` +
+      `QR 인식 ${(st.qr/secs).toFixed(1)}개/초 · 카메라 분석 ${((analyzed-st.analyzed0)/secs).toFixed(1)}장/초 · 새 조각 ${(st.unique/secs).toFixed(1)}개/초<br>` +
       `<span style="color:var(--muted)">sha256 ${hash}</span>`;
     box.append(p);
     const a = document.createElement('a');
@@ -2458,7 +2462,7 @@ let stream = null, running = false;
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
 const qrTimes = [], frameTimes = [];
-let decodeMs = 0, pool = null;
+let decodeMs = 0, pool = null, analyzed = 0;
 
 const WORKER_CODE = `
 let ready = null;
@@ -2543,7 +2547,7 @@ function loop() {
   if (!fileMode && stream && v.readyState >= 2 && v.videoWidth && freeWorkers() > 0) {
     if (canvas.width !== v.videoWidth) { canvas.width = v.videoWidth; canvas.height = v.videoHeight; }
     ctx.drawImage(v, 0, 0);
-    frameTimes.push(performance.now());
+    frameTimes.push(performance.now()); analyzed++;
     decodeImage(ctx.getImageData(0, 0, canvas.width, canvas.height)).catch(e => log('인식 오류: ' + e.message));
   }
   if (v.requestVideoFrameCallback && stream) v.requestVideoFrameCallback(loop); else requestAnimationFrame(loop);
