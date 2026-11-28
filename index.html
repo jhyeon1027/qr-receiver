@@ -37,6 +37,7 @@
       <option value="3840x2160">4K</option>
     </select>
     <button id="reset">초기화</button>
+    <button id="snap" title="지금 카메라 화면을 그림 파일로 저장합니다 (인식 문제 진단용)">진단 화면 저장</button>
   </div>
   <div class="bar">
     <label class="button">동영상으로 받기<input type="file" id="videoFile" accept="video/*" hidden></label>
@@ -2474,7 +2475,8 @@ onmessage = async e => {
   let out = [];
   try {
     const res = await ZXingWASM.readBarcodes(new ImageData(new Uint8ClampedArray(m.buf), m.w, m.h), {
-      formats: ['QRCode'], tryHarder: true, tryInvert: false, tryRotate: false, tryDownscale: true, maxNumberOfSymbols: 8 });
+      formats: ['QRCode'], tryHarder: true, tryInvert: false, tryRotate: false, tryDownscale: true, maxNumberOfSymbols: 8,
+      binarizer: m.binarizer || 'LocalAverage' });
     out = res.filter(r => r.isValid && r.bytes && r.bytes.length).map(r => r.bytes.slice());
   } catch (err) { postMessage({ id: m.id, out: [], ms: 0, error: String(err) }); return; }
   postMessage({ id: m.id, out, ms: performance.now() - t0 }, out.map(b => b.buffer));
@@ -2509,7 +2511,9 @@ async function decodeImage(imageData) {
   const id = ++pool.next;
   const m = await new Promise(done => {
     pool.pending.set(id, done);
-    w.postMessage({ id, buf: imageData.data.buffer, w: imageData.width, h: imageData.height }, [imageData.data.buffer]);
+    // Two ways of telling black from white, taken in turn: one copes with uneven light, the other with blur.
+    const binarizer = (id & 1) ? 'LocalAverage' : 'GlobalHistogram';
+    w.postMessage({ id, buf: imageData.data.buffer, w: imageData.width, h: imageData.height, binarizer }, [imageData.data.buffer]);
   });
   if (m.error) log('인식 오류: ' + m.error);
   decodeMs = decodeMs * 0.8 + m.ms * 0.2;
@@ -2577,6 +2581,18 @@ $('start').onclick = startCamera;
 $('camera').onchange = () => stream && startCamera();
 $('res').onchange = () => stream && startCamera();
 $('reset').onclick = reset;
+let snaps = 0;
+$('snap').onclick = () => {
+  const v = $('video');
+  if (!v.videoWidth) { log('카메라를 먼저 시작하세요'); return; }
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  c.toBlob(b => {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(b);
+    a.download = `qr-frame-${++snaps}-${c.width}x${c.height}.png`; a.click();
+    log(`진단 화면 저장: ${a.download}`);
+  }, 'image/png');
+};
 let fileMode = false;
 $('videoFile').onchange = async e => {
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
